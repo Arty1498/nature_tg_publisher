@@ -1,0 +1,256 @@
+import os
+import sqlite3
+from datetime import datetime
+from typing import List, Optional, Dict, Any
+
+from app.config import get_config
+
+
+def get_connection() -> sqlite3.Connection:
+    config = get_config()
+    os.makedirs(os.path.dirname(config.database_path), exist_ok=True)
+
+    conn = sqlite3.connect(config.database_path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            run_date TEXT NOT NULL,
+            external_id TEXT NOT NULL UNIQUE,
+
+            source_username TEXT NOT NULL,
+            source_url TEXT,
+            ig_published_at TEXT,
+
+            original_caption TEXT NOT NULL,
+            ru_text TEXT,
+            image_prompt TEXT,
+            image_path TEXT,
+
+            status TEXT NOT NULL,
+            slot_index INTEGER,
+            slot_time TEXT,
+
+            admin_message_id INTEGER,
+            admin_sent_at TEXT,
+
+            published_at TEXT,
+            error TEXT,
+
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_posts_run_date
+        ON posts(run_date)
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_posts_status
+        ON posts(status)
+        """
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def now_iso() -> str:
+    return datetime.utcnow().isoformat()
+
+
+def insert_post(
+    run_date: str,
+    external_id: str,
+    source_username: str,
+    source_url: str,
+    ig_published_at: str,
+    original_caption: str,
+    ru_text: str,
+    image_prompt: str,
+    image_path: Optional[str],
+    slot_index: int,
+    slot_time: str,
+) -> bool:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    try:
+        cur.execute(
+            """
+            INSERT INTO posts (
+                run_date, external_id, source_username, source_url, ig_published_at,
+                original_caption, ru_text, image_prompt, image_path,
+                status, slot_index, slot_time,
+                created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_date,
+                external_id,
+                source_username,
+                source_url,
+                ig_published_at,
+                original_caption,
+                ru_text,
+                image_prompt,
+                image_path,
+                "generated",
+                slot_index,
+                slot_time,
+                now_iso(),
+                now_iso(),
+            ),
+        )
+        conn.commit()
+        return True
+    except sqlite3.IntegrityError:
+        return False
+    finally:
+        conn.close()
+
+
+def update_post(post_id: int, **fields: Any) -> None:
+    if not fields:
+        return
+
+    fields["updated_at"] = now_iso()
+
+    keys = list(fields.keys())
+    values = [fields[k] for k in keys]
+
+    set_clause = ", ".join([f"{k}=?" for k in keys])
+
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        f"UPDATE posts SET {set_clause} WHERE id=?",
+        values + [post_id],
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def get_post_by_id(post_id: int) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute("SELECT * FROM posts WHERE id=?", (post_id,))
+    row = cur.fetchone()
+
+    conn.close()
+
+    return dict(row) if row else None
+
+
+def get_post_by_external_id(external_id: str) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute("SELECT * FROM posts WHERE external_id=?", (external_id,))
+    row = cur.fetchone()
+
+    conn.close()
+
+    return dict(row) if row else None
+
+
+def list_posts_for_date(run_date: str) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        SELECT * FROM posts
+        WHERE run_date=?
+        ORDER BY slot_index ASC, id ASC
+        """,
+        (run_date,),
+    )
+
+    rows = cur.fetchall()
+    conn.close()
+
+    return [dict(row) for row in rows]
+
+
+def list_unsent_generated_posts(run_date: str) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        SELECT * FROM posts
+        WHERE run_date=?
+          AND status='generated'
+          AND admin_message_id IS NULL
+        ORDER BY slot_index ASC
+        """,
+        (run_date,),
+    )
+
+    rows = cur.fetchall()
+    conn.close()
+
+    return [dict(row) for row in rows]
+
+
+def get_post_for_slot(run_date: str, slot_index: int) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        SELECT * FROM posts
+        WHERE run_date=?
+          AND slot_index=?
+        ORDER BY id ASC
+        LIMIT 1
+        """,
+        (run_date, slot_index),
+    )
+
+    row = cur.fetchone()
+    conn.close()
+
+    return dict(row) if row else None
+
+
+def delete_post(post_id: int) -> None:
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM posts WHERE id=?", (post_id,))
+    conn.commit()
+    conn.close()
+
+
+def reset_post_for_resend(post_id: int) -> None:
+    update_post(
+        post_id,
+        status="generated",
+        admin_message_id=None,
+        admin_sent_at=None,
+        error=None,
+    )
+
+
+def external_id_exists(external_id: str) -> bool:
+    return get_post_by_external_id(external_id) is not None

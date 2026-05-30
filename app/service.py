@@ -1,0 +1,384 @@
+from datetime import datetime
+from html import escape
+
+import pytz
+
+from app.config import get_config, validate_config
+from app.logger import logger
+from app import db
+from app.instagram import fetch_recent_posts
+from app.ai import (
+    adapt_caption_to_russian,
+    build_image_prompt,
+    generate_image,
+)
+from app.formatting import normalize_telegram_html
+from app.telegram import (
+    send_photo,
+    send_message,
+    edit_message_caption,
+    edit_message_text,
+    answer_callback_query,
+)
+
+
+def get_today() -> str:
+    config = get_config()
+    tz = pytz.timezone(config.timezone)
+    return datetime.now(tz).strftime("%Y-%m-%d")
+
+
+def approval_keyboard(post_id: int) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "✅ ОК",
+                    "callback_data": f"approve:{post_id}",
+                },
+                {
+                    "text": "❌ Отклонить",
+                    "callback_data": f"reject:{post_id}",
+                },
+            ]
+        ]
+    }
+
+
+def make_admin_caption(post: dict) -> str:
+    slot = escape(str(post.get("slot_time") or "без слота"))
+    status = escape(str(post.get("status") or ""))
+
+    return (
+        f"Слот: {slot}\n"
+        f"Статус: {status}\n\n"
+        f"{normalize_telegram_html(post.get('ru_text') or '')}"
+    )
+
+
+def make_final_caption(post: dict) -> str:
+    return normalize_telegram_html(post.get("ru_text") or "")
+
+
+def update_admin_message(post: dict, message: dict) -> None:
+    config = get_config()
+    message_id = message.get("message_id")
+    if not message_id:
+        return
+
+    caption = make_admin_caption(post)
+    is_photo = bool(message.get("photo"))
+
+    try:
+        if is_photo:
+            edit_message_caption(
+                bot_token=config.telegram_bot_token,
+                chat_id=config.telegram_admin_chat_id,
+                message_id=message_id,
+                caption=caption,
+                reply_markup=None,
+            )
+        else:
+            edit_message_text(
+                bot_token=config.telegram_bot_token,
+                chat_id=config.telegram_admin_chat_id,
+                message_id=message_id,
+                text=caption,
+                reply_markup=None,
+            )
+    except Exception as e:
+        logger.warning("Could not update admin message for post %s: %s", post["id"], e)
+
+
+def set_post_status(post_id: int, status: str) -> dict:
+    post = db.get_post_by_id(post_id)
+    if not post:
+        raise ValueError(f"Post {post_id} not found")
+
+    if post["status"] == status:
+        return post
+
+    db.update_post(post_id, status=status, error=None)
+    return db.get_post_by_id(post_id)
+
+
+def prepare_daily_posts() -> None:
+    config = get_config()
+    run_date = get_today()
+
+    logger.info("=== PREPARE DAILY POSTS START | run_date=%s ===", run_date)
+
+    try:
+        ig_posts = fetch_recent_posts(
+            graph_version=config.meta_graph_version,
+            ig_user_id=config.ig_user_id,
+            source_username=config.source_instagram_username,
+            access_token=config.instagram_access_token,
+            hours_back=24,
+            limit=25,
+        )
+    except Exception as e:
+        logger.exception("Failed to fetch Instagram posts: %s", e)
+        send_message(
+            config.telegram_bot_token,
+            config.telegram_admin_chat_id,
+            f"❌ Ошибка при получении Instagram-постов:\n{e}",
+        )
+        return
+
+    if not ig_posts:
+        logger.info("No Instagram posts for last 24 hours")
+        send_message(
+            config.telegram_bot_token,
+            config.telegram_admin_chat_id,
+            "Сегодня новых постов за последние 24 часа не найдено.",
+        )
+        return
+
+    selected = ig_posts[:config.max_posts_per_day]
+
+    logger.info(
+        "Selected %s posts from %s available",
+        len(selected),
+        len(ig_posts),
+    )
+
+    created_count = 0
+
+    for index, ig_post in enumerate(selected):
+        if index >= len(config.post_times):
+            break
+
+        if db.external_id_exists(ig_post.external_id):
+            logger.info("Post already exists, skipping: %s", ig_post.external_id)
+            continue
+
+        slot_time = config.post_times[index]
+
+        try:
+            ru_text = adapt_caption_to_russian(
+                caption=ig_post.caption,
+                api_key=config.openai_api_key,
+                model=config.openai_text_model,
+            )
+
+            if not ru_text:
+                logger.info("Post skipped by text model: %s", ig_post.external_id)
+                continue
+
+            image_prompt = build_image_prompt(ru_text)
+            image_path = None
+
+            try:
+                image_path = generate_image(
+                    prompt=image_prompt,
+                    output_dir=config.image_dir,
+                    external_id=ig_post.external_id,
+                    api_key=config.openai_api_key,
+                    model=config.openai_image_model,
+                    size=config.openai_image_size,
+                    quality=config.openai_image_quality,
+                )
+            except Exception as e:
+                logger.warning(
+                    "Image generation failed for post %s. Continuing with text only. Error: %s",
+                    ig_post.external_id,
+                    e,
+                )
+
+            inserted = db.insert_post(
+                run_date=run_date,
+                external_id=ig_post.external_id,
+                source_username=config.source_instagram_username,
+                source_url=ig_post.url,
+                ig_published_at=ig_post.published_at.isoformat(),
+                original_caption=ig_post.caption,
+                ru_text=ru_text,
+                image_prompt=image_prompt,
+                image_path=image_path,
+                slot_index=index,
+                slot_time=slot_time,
+            )
+
+            if inserted:
+                created_count += 1
+                logger.info("Created post %s for slot %s", ig_post.external_id, slot_time)
+
+        except Exception as e:
+            logger.exception("Failed to process IG post %s: %s", ig_post.external_id, e)
+            send_message(
+                config.telegram_bot_token,
+                config.telegram_admin_chat_id,
+                f"❌ Ошибка при подготовке поста {ig_post.external_id}:\n{e}",
+            )
+
+    logger.info("Created %s posts. Sending approvals.", created_count)
+
+    send_generated_posts_for_approval(run_date)
+
+    posts = db.list_posts_for_date(run_date)
+    pending = [p for p in posts if p["status"] == "sent_for_approval"]
+
+    if pending:
+        send_message(
+            config.telegram_bot_token,
+            config.telegram_admin_chat_id,
+            (
+                f"📋 Отправлено постов на модерацию: {len(pending)}.\n"
+                "Нажми ✅ ОК или ❌ Отклонить под каждым постом.\n\n"
+                "Кнопки работают, если запущен worker:\n"
+                "python -m app.cli run"
+            ),
+        )
+
+    logger.info("=== PREPARE DAILY POSTS END ===")
+
+
+def send_generated_posts_for_approval(run_date: str) -> None:
+    config = get_config()
+
+    posts = db.list_unsent_generated_posts(run_date)
+
+    if not posts:
+        logger.info("No generated unsent posts for approval")
+        return
+
+    for post in posts:
+        try:
+            if post.get("image_path"):
+                result = send_photo(
+                    bot_token=config.telegram_bot_token,
+                    chat_id=config.telegram_admin_chat_id,
+                    photo_path=post["image_path"],
+                    caption=make_admin_caption(post),
+                    reply_markup=approval_keyboard(post["id"]),
+                )
+            else:
+                result = send_message(
+                    bot_token=config.telegram_bot_token,
+                    chat_id=config.telegram_admin_chat_id,
+                    text=make_admin_caption(post),
+                    reply_markup=approval_keyboard(post["id"]),
+                )
+
+            message_id = result.get("result", {}).get("message_id")
+
+            db.update_post(
+                post["id"],
+                status="sent_for_approval",
+                admin_message_id=message_id,
+                admin_sent_at=datetime.utcnow().isoformat(),
+            )
+
+            logger.info("Sent post %s for approval", post["id"])
+
+        except Exception as e:
+            logger.exception("Failed to send post %s for approval: %s", post["id"], e)
+            db.update_post(post["id"], error=str(e))
+
+
+def handle_callback(callback_query: dict) -> None:
+    config = get_config()
+
+    callback_id = callback_query.get("id")
+    data = callback_query.get("data", "")
+    message = callback_query.get("message", {})
+
+    logger.info("Received callback: %s", data)
+
+    if ":" not in data:
+        answer_callback_query(config.telegram_bot_token, callback_id, "Неизвестная команда")
+        return
+
+    action, raw_post_id = data.split(":", 1)
+
+    try:
+        post_id = int(raw_post_id)
+    except ValueError:
+        answer_callback_query(config.telegram_bot_token, callback_id, "Некорректный ID")
+        return
+
+    post = db.get_post_by_id(post_id)
+
+    if not post:
+        answer_callback_query(config.telegram_bot_token, callback_id, "Пост не найден")
+        return
+
+    if action == "approve":
+        if post["status"] == "approved":
+            answer_callback_query(config.telegram_bot_token, callback_id, "Уже одобрено")
+            return
+
+        updated_post = set_post_status(post_id, "approved")
+        answer_callback_query(config.telegram_bot_token, callback_id, "Одобрено ✅")
+        update_admin_message(updated_post, message)
+        logger.info("Post approved: %s", post_id)
+        return
+
+    if action == "reject":
+        if post["status"] == "rejected":
+            answer_callback_query(config.telegram_bot_token, callback_id, "Уже отклонено")
+            return
+
+        updated_post = set_post_status(post_id, "rejected")
+        answer_callback_query(config.telegram_bot_token, callback_id, "Отклонено")
+        update_admin_message(updated_post, message)
+        logger.info("Post rejected: %s", post_id)
+        return
+
+    answer_callback_query(config.telegram_bot_token, callback_id, "Неизвестная команда")
+
+
+def publish_slot(slot_index: int) -> None:
+    config = get_config()
+    run_date = get_today()
+
+    logger.info("Publishing slot %s for date %s", slot_index, run_date)
+
+    post = db.get_post_for_slot(run_date, slot_index)
+
+    if not post:
+        logger.info("No post for slot %s", slot_index)
+        return
+
+    if post["status"] == "published":
+        logger.info("Post already published: %s", post["id"])
+        return
+
+    if post["status"] != "approved":
+        logger.info(
+            "Post %s is not approved. Current status=%s",
+            post["id"],
+            post["status"],
+        )
+        return
+
+    try:
+        if post.get("image_path"):
+            send_photo(
+                bot_token=config.telegram_bot_token,
+                chat_id=config.telegram_channel_id,
+                photo_path=post["image_path"],
+                caption=make_final_caption(post),
+                reply_markup=None,
+            )
+        else:
+            send_message(
+                bot_token=config.telegram_bot_token,
+                chat_id=config.telegram_channel_id,
+                text=make_final_caption(post),
+                reply_markup=None,
+            )
+
+        db.update_post(
+            post["id"],
+            status="published",
+            published_at=datetime.utcnow().isoformat(),
+            error=None,
+        )
+
+        logger.info("Published post %s", post["id"])
+
+    except Exception as e:
+        logger.exception("Failed to publish post %s: %s", post["id"], e)
+        db.update_post(post["id"], error=str(e))
