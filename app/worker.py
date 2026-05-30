@@ -1,3 +1,4 @@
+import os
 import json
 import threading
 import time
@@ -92,6 +93,14 @@ def main() -> None:
 
     if config.data_dir:
         logger.info("Data directory: %s", config.data_dir)
+    volume_path = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    if volume_path:
+        logger.info("Railway volume mounted at: %s", volume_path)
+    elif os.getenv("RAILWAY_ENVIRONMENT"):
+        logger.warning(
+            "No Railway Volume detected — data resets on redeploy. "
+            "Remove DATA_DIR from Variables or mount Volume at /data."
+        )
     logger.info("Database: %s", config.database_path)
     logger.info("Images: %s", config.image_dir)
 

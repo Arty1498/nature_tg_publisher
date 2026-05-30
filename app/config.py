@@ -16,6 +16,11 @@ def _is_railway() -> bool:
 
 
 def _default_data_dir() -> str:
+    # Railway injects this when a Volume is attached to the service
+    volume_path = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    if volume_path:
+        return volume_path
+
     if os.getenv("DATA_DIR"):
         return os.getenv("DATA_DIR", "data")
 
