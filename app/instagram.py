@@ -93,7 +93,8 @@ def fetch_recent_posts(
             )
         )
 
-    result.sort(key=lambda x: x.published_at, reverse=True)
+    # Oldest first — same publication order as @evolving.ai
+    result.sort(key=lambda x: x.published_at)
 
     logger.info("Filtered %s posts from last %s hours", len(result), hours_back)
 

@@ -50,9 +50,11 @@ def make_admin_caption(post: dict) -> str:
     slot = escape(str(post.get("slot_time") or "без слота"))
     status = escape(str(post.get("status") or ""))
     publish_date = escape(str(post.get("publish_date") or post.get("run_date") or ""))
+    ig_time = escape(str(post.get("ig_published_at") or "")[:16].replace("T", " "))
 
     return (
         f"Публикация: {publish_date} {slot}\n"
+        f"IG: {ig_time}\n"
         f"Статус: {status}\n\n"
         f"{normalize_telegram_html(post.get('ru_text') or '')}"
     )
@@ -137,7 +139,16 @@ def prepare_daily_posts() -> None:
         )
         return
 
-    selected = ig_posts[:config.max_posts_per_day]
+    selected = ig_posts[: config.max_posts_per_day]
+
+    for index, ig_post in enumerate(selected):
+        logger.info(
+            "Queue slot %s (%s): IG post %s published at %s",
+            index,
+            config.post_times[index] if index < len(config.post_times) else "?",
+            ig_post.external_id,
+            ig_post.published_at.isoformat(),
+        )
 
     logger.info(
         "Selected %s posts from %s available",
