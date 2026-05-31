@@ -91,6 +91,10 @@ def main() -> None:
 
     db.init_db()
 
+    updated = db.backfill_publish_dates(config.prepare_time, config.timezone)
+    if updated:
+        logger.info("Backfilled publish_date for %s posts", updated)
+
     if config.data_dir:
         logger.info("Data directory: %s", config.data_dir)
     volume_path = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")

@@ -13,6 +13,7 @@ from app.ai import (
     generate_image,
 )
 from app.formatting import normalize_telegram_html
+from app.schedule import compute_publish_date
 from app.telegram import (
     send_photo,
     send_message,
@@ -48,9 +49,10 @@ def approval_keyboard(post_id: int) -> dict:
 def make_admin_caption(post: dict) -> str:
     slot = escape(str(post.get("slot_time") or "без слота"))
     status = escape(str(post.get("status") or ""))
+    publish_date = escape(str(post.get("publish_date") or post.get("run_date") or ""))
 
     return (
-        f"Слот: {slot}\n"
+        f"Публикация: {publish_date} {slot}\n"
         f"Статус: {status}\n\n"
         f"{normalize_telegram_html(post.get('ru_text') or '')}"
     )
@@ -186,8 +188,16 @@ def prepare_daily_posts() -> None:
                     e,
                 )
 
+            publish_date = compute_publish_date(
+                run_date=run_date,
+                slot_time=slot_time,
+                prepare_time=config.prepare_time,
+                timezone=config.timezone,
+            )
+
             inserted = db.insert_post(
                 run_date=run_date,
+                publish_date=publish_date,
                 external_id=ig_post.external_id,
                 source_username=config.source_instagram_username,
                 source_url=ig_post.url,
@@ -202,7 +212,12 @@ def prepare_daily_posts() -> None:
 
             if inserted:
                 created_count += 1
-                logger.info("Created post %s for slot %s", ig_post.external_id, slot_time)
+                logger.info(
+                    "Created post %s | publish %s %s",
+                    ig_post.external_id,
+                    publish_date,
+                    slot_time,
+                )
 
         except Exception as e:
             logger.exception("Failed to process IG post %s: %s", ig_post.external_id, e)
@@ -331,11 +346,15 @@ def handle_callback(callback_query: dict) -> None:
 
 def publish_slot(slot_index: int) -> None:
     config = get_config()
-    run_date = get_today()
+    publish_date = get_today()
 
-    logger.info("Publishing slot %s for date %s", slot_index, run_date)
+    logger.info(
+        "Publishing slot %s for publish_date=%s",
+        slot_index,
+        publish_date,
+    )
 
-    post = db.get_post_for_slot(run_date, slot_index)
+    post = db.get_post_for_slot(publish_date, slot_index)
 
     if not post:
         logger.info("No post for slot %s", slot_index)

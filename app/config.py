@@ -106,9 +106,9 @@ def get_config() -> Config:
         telegram_channel_id=os.getenv("TELEGRAM_CHANNEL_ID", ""),
 
         timezone=os.getenv("TIMEZONE", "Europe/Moscow"),
-        prepare_time=os.getenv("PREPARE_TIME", "09:00"),
-        post_times=_split_times(os.getenv("POST_TIMES", "10:00,13:00,17:00,19:00")),
-        max_posts_per_day=int(os.getenv("MAX_POSTS_PER_DAY", "4")),
+        prepare_time=os.getenv("PREPARE_TIME", "21:00"),
+        post_times=_split_times(os.getenv("POST_TIMES", "08:30,12:45,18:15")),
+        max_posts_per_day=int(os.getenv("MAX_POSTS_PER_DAY", "3")),
 
         data_dir=data_dir,
         database_path=database_path,

@@ -31,19 +31,27 @@ def print_usage() -> None:
     print("  python -m app.cli poll")
 
 
-def print_status() -> None:
-    run_date = get_today()
-    posts = db.list_posts_for_date(run_date)
+def _init() -> None:
+    db.init_db()
+    config = get_config()
+    updated = db.backfill_publish_dates(config.prepare_time, config.timezone)
+    if updated:
+        logger.info("Backfilled publish_date for %s posts", updated)
 
-    print(f"Date: {run_date}")
-    print(f"Posts: {len(posts)}")
+
+def print_status() -> None:
+    today = get_today()
+    posts = db.list_posts_for_publish_date(today)
+
+    print(f"Publish date: {today}")
+    print(f"Posts scheduled: {len(posts)}")
 
     for post in posts:
         has_image = "yes" if post.get("image_path") else "no"
         print(
             f"#{post['id']} | slot={post['slot_time']} | "
             f"status={post['status']} | image={has_image} | "
-            f"external_id={post['external_id']}"
+            f"publish={post.get('publish_date') or post.get('run_date')}"
         )
 
 
@@ -57,7 +65,7 @@ def start_polling() -> None:
 
 
 def main() -> None:
-    db.init_db()
+    _init()
 
     if len(sys.argv) < 2:
         print_usage()
@@ -94,7 +102,7 @@ def main() -> None:
 
     if command == "publish":
         if len(sys.argv) < 3:
-            print("Missing slot_index (0=10:00, 1=13:00, 2=17:00, 3=19:00)")
+            print("Missing slot_index (0=08:30, 1=12:45, 2=18:15)")
             return
 
         validate_config()

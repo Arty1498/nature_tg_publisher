@@ -66,8 +66,24 @@ def init_db() -> None:
         """
     )
 
+    _ensure_column(cur, "posts", "publish_date", "TEXT")
+
+    cur.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_posts_publish_date
+        ON posts(publish_date)
+        """
+    )
+
     conn.commit()
     conn.close()
+
+
+def _ensure_column(cur: sqlite3.Cursor, table: str, column: str, col_type: str) -> None:
+    cur.execute(f"PRAGMA table_info({table})")
+    columns = {row[1] for row in cur.fetchall()}
+    if column not in columns:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
 def now_iso() -> str:
@@ -76,6 +92,7 @@ def now_iso() -> str:
 
 def insert_post(
     run_date: str,
+    publish_date: str,
     external_id: str,
     source_username: str,
     source_url: str,
@@ -94,15 +111,16 @@ def insert_post(
         cur.execute(
             """
             INSERT INTO posts (
-                run_date, external_id, source_username, source_url, ig_published_at,
+                run_date, publish_date, external_id, source_username, source_url, ig_published_at,
                 original_caption, ru_text, image_prompt, image_path,
                 status, slot_index, slot_time,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_date,
+                publish_date,
                 external_id,
                 source_username,
                 source_url,
@@ -213,25 +231,77 @@ def list_unsent_generated_posts(run_date: str) -> List[Dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def get_post_for_slot(run_date: str, slot_index: int) -> Optional[Dict[str, Any]]:
+def list_posts_for_publish_date(publish_date: str) -> List[Dict[str, Any]]:
     conn = get_connection()
     cur = conn.cursor()
 
     cur.execute(
         """
         SELECT * FROM posts
-        WHERE run_date=?
+        WHERE COALESCE(publish_date, run_date)=?
+        ORDER BY slot_index ASC, id ASC
+        """,
+        (publish_date,),
+    )
+
+    rows = cur.fetchall()
+    conn.close()
+
+    return [dict(row) for row in rows]
+
+
+def get_post_for_slot(publish_date: str, slot_index: int) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        SELECT * FROM posts
+        WHERE COALESCE(publish_date, run_date)=?
           AND slot_index=?
         ORDER BY id ASC
         LIMIT 1
         """,
-        (run_date, slot_index),
+        (publish_date, slot_index),
     )
 
     row = cur.fetchone()
     conn.close()
 
     return dict(row) if row else None
+
+
+def backfill_publish_dates(prepare_time: str, timezone: str) -> int:
+    from app.schedule import compute_publish_date
+
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT id, run_date, slot_time, publish_date
+        FROM posts
+        WHERE publish_date IS NULL OR publish_date=''
+        """
+    )
+    rows = cur.fetchall()
+    updated = 0
+
+    for row in rows:
+        publish_date = compute_publish_date(
+            run_date=row["run_date"],
+            slot_time=row["slot_time"] or "00:00",
+            prepare_time=prepare_time,
+            timezone=timezone,
+        )
+        cur.execute(
+            "UPDATE posts SET publish_date=?, updated_at=? WHERE id=?",
+            (publish_date, now_iso(), row["id"]),
+        )
+        updated += 1
+
+    conn.commit()
+    conn.close()
+    return updated
 
 
 def delete_post(post_id: int) -> None:
