@@ -12,7 +12,8 @@ from app.ai import (
     build_image_prompt,
     generate_image,
 )
-from app.formatting import normalize_telegram_html
+from app.formatting import normalize_telegram_html, build_source_footer, strip_html_tags
+from app.source_finder import find_best_source
 from app.schedule import compute_publish_date
 from app.telegram import (
     send_photo,
@@ -52,16 +53,25 @@ def make_admin_caption(post: dict) -> str:
     publish_date = escape(str(post.get("publish_date") or post.get("run_date") or ""))
     ig_time = escape(str(post.get("ig_published_at") or "")[:16].replace("T", " "))
 
+    body = normalize_telegram_html(post.get("ru_text") or "")
+    article_url = post.get("article_source_url")
+    if article_url:
+        body += build_source_footer(article_url)
+
     return (
         f"Публикация: {publish_date} {slot}\n"
         f"IG: {ig_time}\n"
         f"Статус: {status}\n\n"
-        f"{normalize_telegram_html(post.get('ru_text') or '')}"
+        f"{body}"
     )
 
 
 def make_final_caption(post: dict) -> str:
-    return normalize_telegram_html(post.get("ru_text") or "")
+    text = normalize_telegram_html(post.get("ru_text") or "")
+    article_url = post.get("article_source_url")
+    if article_url:
+        text += build_source_footer(article_url)
+    return text
 
 
 def update_admin_message(post: dict, message: dict) -> None:
@@ -179,6 +189,23 @@ def prepare_daily_posts() -> None:
                 logger.info("Post skipped by text model: %s", ig_post.external_id)
                 continue
 
+            article_source_url = None
+            try:
+                source = find_best_source(
+                    post_text=strip_html_tags(ru_text),
+                    api_key=config.openai_api_key,
+                    model=config.openai_text_model,
+                    min_confidence=config.source_min_confidence,
+                )
+                if source:
+                    article_source_url = source.get("best_url")
+            except Exception as e:
+                logger.warning(
+                    "Source search failed for post %s: %s",
+                    ig_post.external_id,
+                    e,
+                )
+
             image_prompt = build_image_prompt(ru_text)
             image_path = None
 
@@ -219,6 +246,7 @@ def prepare_daily_posts() -> None:
                 image_path=image_path,
                 slot_index=index,
                 slot_time=slot_time,
+                article_source_url=article_source_url,
             )
 
             if inserted:

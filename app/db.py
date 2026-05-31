@@ -67,6 +67,7 @@ def init_db() -> None:
     )
 
     _ensure_column(cur, "posts", "publish_date", "TEXT")
+    _ensure_column(cur, "posts", "article_source_url", "TEXT")
 
     cur.execute(
         """
@@ -103,6 +104,7 @@ def insert_post(
     image_path: Optional[str],
     slot_index: int,
     slot_time: str,
+    article_source_url: Optional[str] = None,
 ) -> bool:
     conn = get_connection()
     cur = conn.cursor()
@@ -113,10 +115,10 @@ def insert_post(
             INSERT INTO posts (
                 run_date, publish_date, external_id, source_username, source_url, ig_published_at,
                 original_caption, ru_text, image_prompt, image_path,
-                status, slot_index, slot_time,
+                status, slot_index, slot_time, article_source_url,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_date,
@@ -132,6 +134,7 @@ def insert_post(
                 "generated",
                 slot_index,
                 slot_time,
+                article_source_url,
                 now_iso(),
                 now_iso(),
             ),

@@ -69,6 +69,7 @@ class Config:
     prepare_time: str
     post_times: List[str]
     max_posts_per_day: int
+    source_min_confidence: float
 
     data_dir: str
     database_path: str
@@ -109,6 +110,7 @@ def get_config() -> Config:
         prepare_time=os.getenv("PREPARE_TIME", "21:00"),
         post_times=_split_times(os.getenv("POST_TIMES", "08:30,12:45,18:15")),
         max_posts_per_day=int(os.getenv("MAX_POSTS_PER_DAY", "3")),
+        source_min_confidence=float(os.getenv("SOURCE_MIN_CONFIDENCE", "0.6")),
 
         data_dir=data_dir,
         database_path=database_path,
