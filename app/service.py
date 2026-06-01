@@ -1,12 +1,13 @@
 from datetime import datetime
 from html import escape
+from typing import Optional
 
 import pytz
 
 from app.config import get_config
 from app.logger import logger
 from app import db
-from app.instagram import fetch_recent_posts
+from app.instagram import fetch_recent_posts, download_media
 from app.ai import (
     adapt_caption_to_russian,
     build_image_prompt,
@@ -17,6 +18,7 @@ from app.source_finder import find_best_source
 from app.schedule import compute_publish_date
 from app.telegram import (
     send_photo,
+    send_video,
     send_message,
     edit_message_caption,
     edit_message_text,
@@ -79,6 +81,45 @@ def make_final_caption(post: dict) -> str:
     return text
 
 
+def _post_media_kind(post: dict) -> str:
+    return post.get("media_kind") or "photo"
+
+
+def send_post_media(
+    *,
+    bot_token: str,
+    chat_id: str,
+    post: dict,
+    caption: str,
+    reply_markup: Optional[dict] = None,
+) -> dict:
+    media_path = post.get("image_path")
+    if not media_path:
+        return send_message(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            text=caption,
+            reply_markup=reply_markup,
+        )
+
+    if _post_media_kind(post) == "video":
+        return send_video(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            video_path=media_path,
+            caption=caption,
+            reply_markup=reply_markup,
+        )
+
+    return send_photo(
+        bot_token=bot_token,
+        chat_id=chat_id,
+        photo_path=media_path,
+        caption=caption,
+        reply_markup=reply_markup,
+    )
+
+
 def update_admin_message(post: dict, message: dict) -> None:
     config = get_config()
     message_id = message.get("message_id")
@@ -86,10 +127,10 @@ def update_admin_message(post: dict, message: dict) -> None:
         return
 
     caption = make_admin_caption(post)
-    is_photo = bool(message.get("photo"))
+    has_media_caption = bool(message.get("photo") or message.get("video"))
 
     try:
-        if is_photo:
+        if has_media_caption:
             edit_message_caption(
                 bot_token=config.telegram_bot_token,
                 chat_id=config.telegram_admin_chat_id,
@@ -135,6 +176,7 @@ def prepare_daily_posts() -> None:
             access_token=config.instagram_access_token,
             hours_back=24,
             limit=config.ig_fetch_limit,
+            caption_only=config.use_ai_images,
         )
     except Exception as e:
         logger.exception("Failed to fetch Instagram posts: %s", e)
@@ -187,41 +229,70 @@ def prepare_daily_posts() -> None:
                 continue
 
             article_source_url = None
-            try:
-                source = find_best_source(
-                    post_text=strip_html_tags(ru_text),
-                    api_key=config.openai_api_key,
-                    model=config.openai_text_model,
-                    min_confidence=config.source_min_confidence,
-                )
-                if source:
-                    article_source_url = source.get("best_url")
-            except Exception as e:
-                logger.warning(
-                    "Source search failed for post %s: %s",
-                    ig_post.external_id,
-                    e,
-                )
+            if config.use_article_source_search:
+                try:
+                    source = find_best_source(
+                        post_text=strip_html_tags(ru_text),
+                        api_key=config.openai_api_key,
+                        model=config.openai_text_model,
+                        min_confidence=config.source_min_confidence,
+                    )
+                    if source:
+                        article_source_url = source.get("best_url")
+                except Exception as e:
+                    logger.warning(
+                        "Source search failed for post %s: %s",
+                        ig_post.external_id,
+                        e,
+                    )
 
-            image_prompt = build_image_prompt(ru_text)
             image_path = None
+            media_kind = "photo"
+            image_prompt = ""
 
-            try:
-                image_path = generate_image(
-                    prompt=image_prompt,
-                    output_dir=config.image_dir,
-                    external_id=ig_post.external_id,
-                    api_key=config.openai_api_key,
-                    model=config.openai_image_model,
-                    size=config.openai_image_size,
-                    quality=config.openai_image_quality,
-                )
-            except Exception as e:
-                logger.warning(
-                    "Image generation failed for post %s. Continuing with text only. Error: %s",
-                    ig_post.external_id,
-                    e,
-                )
+            if config.use_ai_images:
+                image_prompt = build_image_prompt(ig_post.caption)
+                try:
+                    image_path = generate_image(
+                        prompt=image_prompt,
+                        output_dir=config.image_dir,
+                        external_id=ig_post.external_id,
+                        api_key=config.openai_api_key,
+                        model=config.openai_image_model,
+                        size=config.openai_image_size,
+                        quality=config.openai_image_quality,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "Image generation failed for post %s. Continuing with text only. Error: %s",
+                        ig_post.external_id,
+                        e,
+                    )
+            else:
+                if not ig_post.media_url:
+                    if config.require_ig_media:
+                        logger.info(
+                            "Post skipped: no IG media URL: %s",
+                            ig_post.external_id,
+                        )
+                        continue
+                else:
+                    media_kind = ig_post.media_kind
+                    try:
+                        image_path = download_media(
+                            media_url=ig_post.media_url,
+                            output_dir=config.image_dir,
+                            external_id=ig_post.external_id,
+                            media_kind=media_kind,
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "IG media download failed for post %s: %s",
+                            ig_post.external_id,
+                            e,
+                        )
+                        if config.require_ig_media:
+                            continue
 
             inserted = db.insert_post(
                 run_date=run_date,
@@ -234,6 +305,7 @@ def prepare_daily_posts() -> None:
                 ru_text=ru_text,
                 image_prompt=image_prompt,
                 image_path=image_path,
+                media_kind=media_kind,
                 ig_like_count=ig_post.like_count,
                 article_source_url=article_source_url,
             )
@@ -290,21 +362,13 @@ def send_generated_posts_for_approval(run_date: str) -> None:
 
     for post in posts:
         try:
-            if post.get("image_path"):
-                result = send_photo(
-                    bot_token=config.telegram_bot_token,
-                    chat_id=config.telegram_admin_chat_id,
-                    photo_path=post["image_path"],
-                    caption=make_admin_caption(post),
-                    reply_markup=approval_keyboard(post["id"]),
-                )
-            else:
-                result = send_message(
-                    bot_token=config.telegram_bot_token,
-                    chat_id=config.telegram_admin_chat_id,
-                    text=make_admin_caption(post),
-                    reply_markup=approval_keyboard(post["id"]),
-                )
+            result = send_post_media(
+                bot_token=config.telegram_bot_token,
+                chat_id=config.telegram_admin_chat_id,
+                post=post,
+                caption=make_admin_caption(post),
+                reply_markup=approval_keyboard(post["id"]),
+            )
 
             message_id = result.get("result", {}).get("message_id")
 
@@ -429,21 +493,13 @@ def publish_slot(slot_index: int) -> None:
         return
 
     try:
-        if post.get("image_path"):
-            send_photo(
-                bot_token=config.telegram_bot_token,
-                chat_id=config.telegram_channel_id,
-                photo_path=post["image_path"],
-                caption=make_final_caption(post),
-                reply_markup=None,
-            )
-        else:
-            send_message(
-                bot_token=config.telegram_bot_token,
-                chat_id=config.telegram_channel_id,
-                text=make_final_caption(post),
-                reply_markup=None,
-            )
+        send_post_media(
+            bot_token=config.telegram_bot_token,
+            chat_id=config.telegram_channel_id,
+            post=post,
+            caption=make_final_caption(post),
+            reply_markup=None,
+        )
 
         db.update_post(
             post["id"],

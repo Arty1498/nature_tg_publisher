@@ -69,6 +69,7 @@ def init_db() -> None:
     _ensure_column(cur, "posts", "publish_date", "TEXT")
     _ensure_column(cur, "posts", "article_source_url", "TEXT")
     _ensure_column(cur, "posts", "ig_like_count", "INTEGER")
+    _ensure_column(cur, "posts", "media_kind", "TEXT")
 
     cur.execute(
         """
@@ -103,6 +104,7 @@ def insert_post(
     ru_text: str,
     image_prompt: str,
     image_path: Optional[str],
+    media_kind: str = "photo",
     ig_like_count: int = 0,
     slot_index: Optional[int] = None,
     slot_time: Optional[str] = None,
@@ -116,11 +118,11 @@ def insert_post(
             """
             INSERT INTO posts (
                 run_date, publish_date, external_id, source_username, source_url, ig_published_at,
-                original_caption, ru_text, image_prompt, image_path,
+                original_caption, ru_text, image_prompt, image_path, media_kind,
                 status, slot_index, slot_time, article_source_url, ig_like_count,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_date,
@@ -133,6 +135,7 @@ def insert_post(
                 ru_text,
                 image_prompt,
                 image_path,
+                media_kind,
                 "generated",
                 slot_index,
                 slot_time,

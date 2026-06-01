@@ -51,12 +51,13 @@ def print_status() -> None:
     print(f"Posts (publish_date={today}): {len(posts)}")
 
     for post in posts:
-        has_image = "yes" if post.get("image_path") else "no"
+        has_media = "yes" if post.get("image_path") else "no"
+        media_kind = post.get("media_kind") or "photo"
         likes = post.get("ig_like_count") or 0
         slot = post.get("slot_time") or "—"
         print(
             f"#{post['id']} | ❤️ {likes} | slot={slot} | "
-            f"status={post['status']} | image={has_image} | "
+            f"status={post['status']} | media={has_media} ({media_kind}) | "
             f"publish={post.get('publish_date') or post.get('run_date')}"
         )
 

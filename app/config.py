@@ -71,6 +71,9 @@ class Config:
     max_posts_per_day: int
     ig_fetch_limit: int
     source_min_confidence: float
+    use_ai_images: bool
+    use_article_source_search: bool
+    require_ig_media: bool
 
     data_dir: str
     database_path: str
@@ -100,7 +103,7 @@ def get_config() -> Config:
 
         meta_graph_version=os.getenv("META_GRAPH_VERSION", "v25.0"),
         ig_user_id=os.getenv("IG_USER_ID", ""),
-        source_instagram_username=os.getenv("SOURCE_INSTAGRAM_USERNAME", "evolving.ai"),
+        source_instagram_username=os.getenv("SOURCE_INSTAGRAM_USERNAME", "natgeo"),
         instagram_access_token=os.getenv("INSTAGRAM_ACCESS_TOKEN", ""),
 
         telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
@@ -113,6 +116,11 @@ def get_config() -> Config:
         max_posts_per_day=int(os.getenv("MAX_POSTS_PER_DAY", "3")),
         ig_fetch_limit=int(os.getenv("IG_FETCH_LIMIT", "25")),
         source_min_confidence=float(os.getenv("SOURCE_MIN_CONFIDENCE", "0.6")),
+        use_ai_images=os.getenv("USE_AI_IMAGES", "false").lower() in ("1", "true", "yes"),
+        use_article_source_search=os.getenv(
+            "USE_ARTICLE_SOURCE_SEARCH", "false"
+        ).lower() in ("1", "true", "yes"),
+        require_ig_media=os.getenv("REQUIRE_IG_MEDIA", "true").lower() in ("1", "true", "yes"),
 
         data_dir=data_dir,
         database_path=database_path,

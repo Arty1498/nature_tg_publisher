@@ -116,6 +116,51 @@ def send_message(
     return _post_with_parse_mode(url, payload)
 
 
+def send_video(
+    bot_token: str,
+    chat_id: str,
+    video_path: str,
+    caption: str,
+    reply_markup: Optional[dict] = None,
+) -> Dict[str, Any]:
+    url = f"https://api.telegram.org/bot{bot_token}/sendVideo"
+
+    data = {
+        "chat_id": chat_id,
+        "caption": _with_html(caption),
+        "parse_mode": PARSE_MODE,
+        "supports_streaming": True,
+    }
+
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+
+    with open(video_path, "rb") as video:
+        files = {"video": video}
+        try:
+            return _request_with_retries(
+                "POST",
+                url,
+                data=data,
+                files=files,
+                read_timeout=600,
+            )
+        except RuntimeError as e:
+            if "can't parse entities" not in str(e):
+                raise
+
+            logger.warning("HTML parse failed for video caption, sending plain")
+            data.pop("parse_mode", None)
+            video.seek(0)
+            return _request_with_retries(
+                "POST",
+                url,
+                data=data,
+                files=files,
+                read_timeout=600,
+            )
+
+
 def send_photo(
     bot_token: str,
     chat_id: str,
