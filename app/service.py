@@ -3,7 +3,7 @@ from html import escape
 
 import pytz
 
-from app.config import get_config, validate_config
+from app.config import get_config
 from app.logger import logger
 from app import db
 from app.instagram import fetch_recent_posts
@@ -48,18 +48,23 @@ def approval_keyboard(post_id: int) -> dict:
 
 
 def make_admin_caption(post: dict) -> str:
-    slot = escape(str(post.get("slot_time") or "без слота"))
     status = escape(str(post.get("status") or ""))
     publish_date = escape(str(post.get("publish_date") or post.get("run_date") or ""))
     ig_time = escape(str(post.get("ig_published_at") or "")[:16].replace("T", " "))
+    likes = int(post.get("ig_like_count") or 0)
+    slot = post.get("slot_time")
 
     body = normalize_telegram_html(post.get("ru_text") or "")
     article_url = post.get("article_source_url")
     if article_url:
         body += build_source_footer(article_url)
 
+    header = f"❤️ {likes:,} лайков\nПубликация: {publish_date}"
+    if slot:
+        header += f" · слот {escape(str(slot))}"
+
     return (
-        f"Публикация: {publish_date} {slot}\n"
+        f"{header}\n"
         f"IG: {ig_time}\n"
         f"Статус: {status}\n\n"
         f"{body}"
@@ -129,7 +134,7 @@ def prepare_daily_posts() -> None:
             source_username=config.source_instagram_username,
             access_token=config.instagram_access_token,
             hours_back=24,
-            limit=25,
+            limit=config.ig_fetch_limit,
         )
     except Exception as e:
         logger.exception("Failed to fetch Instagram posts: %s", e)
@@ -149,34 +154,26 @@ def prepare_daily_posts() -> None:
         )
         return
 
-    selected = ig_posts[: config.max_posts_per_day]
-
-    for index, ig_post in enumerate(selected):
-        logger.info(
-            "Queue slot %s (%s): IG post %s published at %s",
-            index,
-            config.post_times[index] if index < len(config.post_times) else "?",
-            ig_post.external_id,
-            ig_post.published_at.isoformat(),
-        )
+    publish_date = compute_publish_date(
+        run_date=run_date,
+        slot_time=config.post_times[0],
+        prepare_time=config.prepare_time,
+        timezone=config.timezone,
+    )
 
     logger.info(
-        "Selected %s posts from %s available",
-        len(selected),
+        "Preparing all %s posts for moderation (publish max %s by likes at %s)",
         len(ig_posts),
+        config.max_posts_per_day,
+        ", ".join(config.post_times),
     )
 
     created_count = 0
 
-    for index, ig_post in enumerate(selected):
-        if index >= len(config.post_times):
-            break
-
+    for ig_post in ig_posts:
         if db.external_id_exists(ig_post.external_id):
             logger.info("Post already exists, skipping: %s", ig_post.external_id)
             continue
-
-        slot_time = config.post_times[index]
 
         try:
             ru_text = adapt_caption_to_russian(
@@ -226,13 +223,6 @@ def prepare_daily_posts() -> None:
                     e,
                 )
 
-            publish_date = compute_publish_date(
-                run_date=run_date,
-                slot_time=slot_time,
-                prepare_time=config.prepare_time,
-                timezone=config.timezone,
-            )
-
             inserted = db.insert_post(
                 run_date=run_date,
                 publish_date=publish_date,
@@ -244,18 +234,17 @@ def prepare_daily_posts() -> None:
                 ru_text=ru_text,
                 image_prompt=image_prompt,
                 image_path=image_path,
-                slot_index=index,
-                slot_time=slot_time,
+                ig_like_count=ig_post.like_count,
                 article_source_url=article_source_url,
             )
 
             if inserted:
                 created_count += 1
                 logger.info(
-                    "Created post %s | publish %s %s",
+                    "Created post %s | likes=%s | publish_date=%s",
                     ig_post.external_id,
+                    ig_post.like_count,
                     publish_date,
-                    slot_time,
                 )
 
         except Exception as e:
@@ -279,6 +268,8 @@ def prepare_daily_posts() -> None:
             config.telegram_admin_chat_id,
             (
                 f"📋 Отправлено постов на модерацию: {len(pending)}.\n"
+                f"В канал — топ-{config.max_posts_per_day} одобренных по лайкам "
+                f"({', '.join(config.post_times)}), остальные не публикуются.\n"
                 "Нажми ✅ ОК или ❌ Отклонить под каждым постом.\n\n"
                 "Кнопки работают, если запущен worker:\n"
                 "python -m app.cli run"
@@ -359,8 +350,20 @@ def handle_callback(callback_query: dict) -> None:
         return
 
     if action == "approve":
+        if post.get("published_at") or post["status"] == "published":
+            answer_callback_query(config.telegram_bot_token, callback_id, "Уже опубликовано")
+            return
+
         if post["status"] == "approved":
             answer_callback_query(config.telegram_bot_token, callback_id, "Уже одобрено")
+            return
+
+        if post["status"] not in ("sent_for_approval", "generated"):
+            answer_callback_query(
+                config.telegram_bot_token,
+                callback_id,
+                "Нельзя одобрить в этом статусе",
+            )
             return
 
         updated_post = set_post_status(post_id, "approved")
@@ -385,29 +388,43 @@ def handle_callback(callback_query: dict) -> None:
 
 def publish_slot(slot_index: int) -> None:
     config = get_config()
-    publish_date = get_today()
+    today = get_today()
+
+    if slot_index >= len(config.post_times):
+        logger.info("Invalid slot index %s", slot_index)
+        return
+
+    if slot_index >= config.max_posts_per_day:
+        logger.info("Slot %s exceeds max posts per day", slot_index)
+        return
+
+    published_today = db.count_published_on_date(today)
+    if published_today >= config.max_posts_per_day:
+        logger.info(
+            "Daily limit reached (%s/%s on %s)",
+            published_today,
+            config.max_posts_per_day,
+            today,
+        )
+        return
+
+    slot_time = config.post_times[slot_index]
 
     logger.info(
-        "Publishing slot %s for publish_date=%s",
+        "Publishing likes rank %s at %s on %s",
         slot_index,
-        publish_date,
+        slot_time,
+        today,
     )
 
-    post = db.get_post_for_slot(publish_date, slot_index)
+    post = db.get_approved_post_by_likes_rank(slot_index)
 
     if not post:
-        logger.info("No post for slot %s", slot_index)
-        return
-
-    if post["status"] == "published":
-        logger.info("Post already published: %s", post["id"])
-        return
-
-    if post["status"] != "approved":
+        backlog = db.count_approved_unpublished()
         logger.info(
-            "Post %s is not approved. Current status=%s",
-            post["id"],
-            post["status"],
+            "No approved post for rank %s (%s in backlog)",
+            slot_index,
+            backlog,
         )
         return
 
@@ -432,10 +449,17 @@ def publish_slot(slot_index: int) -> None:
             post["id"],
             status="published",
             published_at=datetime.utcnow().isoformat(),
+            slot_index=slot_index,
+            slot_time=slot_time,
             error=None,
         )
 
-        logger.info("Published post %s", post["id"])
+        logger.info(
+            "Published post %s | likes=%s | slot=%s",
+            post["id"],
+            post.get("ig_like_count"),
+            slot_time,
+        )
 
     except Exception as e:
         logger.exception("Failed to publish post %s: %s", post["id"], e)

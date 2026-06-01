@@ -13,6 +13,7 @@ class InstagramPost:
     caption: str
     url: str
     published_at: datetime
+    like_count: int
 
 
 def parse_instagram_timestamp(timestamp: str) -> datetime:
@@ -35,7 +36,7 @@ def fetch_recent_posts(
     fields = (
         f"business_discovery.username({source_username})"
         f"{{username,media.limit({limit})"
-        f"{{id,caption,permalink,timestamp,media_type}}}}"
+        f"{{id,caption,permalink,timestamp,media_type,like_count}}}}"
     )
 
     params = {
@@ -84,16 +85,18 @@ def fetch_recent_posts(
         if published_at < since:
             continue
 
+        like_count = int(item.get("like_count") or 0)
+
         result.append(
             InstagramPost(
                 external_id=external_id,
                 caption=caption,
                 url=permalink,
                 published_at=published_at,
+                like_count=like_count,
             )
         )
 
-    # Oldest first — same publication order as @evolving.ai
     result.sort(key=lambda x: x.published_at)
 
     logger.info("Filtered %s posts from last %s hours", len(result), hours_back)
