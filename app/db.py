@@ -68,7 +68,6 @@ def init_db() -> None:
 
     _ensure_column(cur, "posts", "publish_date", "TEXT")
     _ensure_column(cur, "posts", "article_source_url", "TEXT")
-    _ensure_column(cur, "posts", "ig_like_count", "INTEGER")
 
     cur.execute(
         """
@@ -103,9 +102,8 @@ def insert_post(
     ru_text: str,
     image_prompt: str,
     image_path: Optional[str],
-    ig_like_count: int = 0,
-    slot_index: Optional[int] = None,
-    slot_time: Optional[str] = None,
+    slot_index: int,
+    slot_time: str,
     article_source_url: Optional[str] = None,
 ) -> bool:
     conn = get_connection()
@@ -117,10 +115,10 @@ def insert_post(
             INSERT INTO posts (
                 run_date, publish_date, external_id, source_username, source_url, ig_published_at,
                 original_caption, ru_text, image_prompt, image_path,
-                status, slot_index, slot_time, article_source_url, ig_like_count,
+                status, slot_index, slot_time, article_source_url,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_date,
@@ -137,7 +135,6 @@ def insert_post(
                 slot_index,
                 slot_time,
                 article_source_url,
-                ig_like_count,
                 now_iso(),
                 now_iso(),
             ),
@@ -226,7 +223,7 @@ def list_unsent_generated_posts(run_date: str) -> List[Dict[str, Any]]:
         WHERE run_date=?
           AND status='generated'
           AND admin_message_id IS NULL
-        ORDER BY ig_like_count DESC, id ASC
+        ORDER BY slot_index ASC
         """,
         (run_date,),
     )
@@ -237,79 +234,6 @@ def list_unsent_generated_posts(run_date: str) -> List[Dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def get_top_approved_unpublished() -> Optional[Dict[str, Any]]:
-    conn = get_connection()
-    cur = conn.cursor()
-
-    cur.execute(
-        """
-        SELECT * FROM posts
-        WHERE status='approved'
-          AND published_at IS NULL
-        ORDER BY COALESCE(ig_like_count, 0) DESC, id ASC
-        LIMIT 1
-        """
-    )
-
-    row = cur.fetchone()
-    conn.close()
-
-    return dict(row) if row else None
-
-
-def count_approved_unpublished() -> int:
-    conn = get_connection()
-    cur = conn.cursor()
-
-    cur.execute(
-        """
-        SELECT COUNT(*) FROM posts
-        WHERE status='approved'
-          AND published_at IS NULL
-        """
-    )
-
-    count = cur.fetchone()[0]
-    conn.close()
-    return int(count)
-
-
-def count_published_on_date(day: str) -> int:
-    from datetime import datetime
-
-    import pytz
-
-    config = get_config()
-    tz = pytz.timezone(config.timezone)
-
-    conn = get_connection()
-    cur = conn.cursor()
-
-    cur.execute(
-        """
-        SELECT published_at FROM posts
-        WHERE status='published'
-          AND published_at IS NOT NULL
-        """
-    )
-
-    count = 0
-    for (published_at,) in cur.fetchall():
-        if not published_at:
-            continue
-        try:
-            dt = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if dt.tzinfo is None:
-            dt = pytz.utc.localize(dt)
-        if dt.astimezone(tz).strftime("%Y-%m-%d") == day:
-            count += 1
-
-    conn.close()
-    return count
-
-
 def list_posts_for_publish_date(publish_date: str) -> List[Dict[str, Any]]:
     conn = get_connection()
     cur = conn.cursor()
@@ -318,7 +242,7 @@ def list_posts_for_publish_date(publish_date: str) -> List[Dict[str, Any]]:
         """
         SELECT * FROM posts
         WHERE COALESCE(publish_date, run_date)=?
-        ORDER BY COALESCE(ig_like_count, 0) DESC, id ASC
+        ORDER BY slot_index ASC, id ASC
         """,
         (publish_date,),
     )

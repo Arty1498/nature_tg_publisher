@@ -41,21 +41,15 @@ def _init() -> None:
 
 def print_status() -> None:
     today = get_today()
-    published_today = db.count_published_on_date(today)
-    backlog = db.count_approved_unpublished()
     posts = db.list_posts_for_publish_date(today)
 
-    print(f"Today: {today}")
-    print(f"Published today: {published_today}")
-    print(f"Approved backlog (any day): {backlog}")
-    print(f"Posts with publish_date={today}: {len(posts)}")
+    print(f"Publish date: {today}")
+    print(f"Posts scheduled: {len(posts)}")
 
     for post in posts:
         has_image = "yes" if post.get("image_path") else "no"
-        likes = post.get("ig_like_count") or 0
-        slot = post.get("slot_time") or "—"
         print(
-            f"#{post['id']} | ❤️ {likes} | slot={slot} | "
+            f"#{post['id']} | slot={post['slot_time']} | "
             f"status={post['status']} | image={has_image} | "
             f"publish={post.get('publish_date') or post.get('run_date')}"
         )
