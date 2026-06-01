@@ -86,8 +86,8 @@ def adapt_caption_to_russian(
 def build_image_prompt(ru_text: str) -> str:
     plain_text = strip_html_tags(normalize_telegram_html(ru_text))
     return (
-        "Сгенерируй минималистичную, немного провокационную и зазывающую "
-        "картинку для описания:\n\n"
+        "Сгенерируй минималистичную, немного провокационную и зазывающую картинку, "
+        "которую сделал дизайнер (а не AI), для описания:\n\n"
         f"{plain_text}\n\n"
     )
 
